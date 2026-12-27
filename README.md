@@ -1,6 +1,27 @@
 # Tomato Delivery Backend
 
-High-concurrency food delivery backend supporting **50,000+ orders/day**, async queue-driven dispatch, high-frequency rider location ingestion, live SSE/WebSocket tracking with dynamic ETA, signed HMAC-SHA256 payment webhooks, and grounded tool-calling AI support.
+Food delivery backend designed for **50,000 orders/day**, with async queue-driven dispatch, high-frequency rider location ingestion, live SSE/WebSocket tracking with dynamic ETA, signed HMAC-SHA256 payment webhooks, and grounded tool-calling AI support.
+
+## Links
+
+- **Live API:** https://tomato-1rn0.onrender.com
+- **API docs:** https://tomato-1rn0.onrender.com/docs
+- **Health check:** https://tomato-1rn0.onrender.com/health
+- **Source:** https://github.com/BalramMardi/tomato
+
+The free Render instance sleeps when idle, so the first request can take about a minute.
+
+## Tech Stack
+
+| Technology | Why |
+|------------|-----|
+| Node.js 24 + TypeScript | Non-blocking I/O suits many concurrent pings and streams; types catch mistakes at build time |
+| Express | Small, familiar HTTP layer |
+| PostgreSQL | Transactions, row locks and constraints protect assignment |
+| SQLite (local only) | Run and test with no database server |
+| Redis | GEO queries for nearby riders, pub/sub for live events |
+| SSE and WebSocket | Server push for tracking |
+| Docker + Render | Same build locally and in deployment |
 
 ## Architecture
 
@@ -65,7 +86,10 @@ npm run simulate -- --base-url=http://localhost:3000 --riders=100 --orders=200 -
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/auth/register` | Public | Register `customer`, `restaurant`, `rider`, or `admin` |
+| `POST` | `/api/auth/register` | Public | Register `customer`, `restaurant`, `rider`; `admin` needs `x-admin-secret` in production |
+| `GET` | `/api/auth/me` | Authenticated | Current user |
+| `GET` | `/api/orders` | Authenticated | List your orders |
+| `GET` | `/health` | Public | Health check |
 | `POST` | `/api/auth/login` | Public | Login and obtain HS256 JWT |
 | `POST` | `/api/orders` | `customer`/`admin` | Create order (requires `Idempotency-Key` header). Returns `id`, `status`, `total`, etc. |
 | `GET` | `/api/orders/:id` | Owner/Assigned/Admin | Fetch order details, live rider location, ETA, and event timeline |
@@ -149,11 +173,34 @@ We do **not** rely solely on the background timeout timer having already updated
 - If the timeout worker ran first and offered the order to Rider B, Rider A's late accept hits `offer.status === 'EXPIRED'` and is rejected immediately without affecting Rider B.
 
 ### 3. How do rider location writes scale?
-- 10,000 active riders pinging every 5s = **2,000 writes/sec**.
-- Pings write **only** to Redis GEO (`GEOADD` + `ZADD` last-seen + `HSET` metadata) — or the O(1) spatial hash grid in standalone mode — and **never** hit the relational DB on every ping.
-- Relational DB rows are updated **only** when a rider transitions `OFFLINE → ONLINE` or is swept `ONLINE → OFFLINE` after 60s of silence.
+- Example load: 10,000 riders pinging every 5s is **2,000 pings/sec**. This is a design estimate, not a load test result.
+- Positions go to Redis GEO (`GEOADD`, last-seen `ZADD`, metadata `HSET`), or an in-memory grid locally.
+- Each ping still **reads** the rider from the relational DB. The rider row is **written** only when a rider comes online or is swept offline after 60s of silence.
+- Next step for scale: cache the rider check and batch the Redis calls.
 - Out-of-order stale pings (`timestamp < latest_timestamp`) are rejected cleanly.
 - Live ETA recomputation & SSE/WebSocket fan-out run only for riders currently assigned to active `READY` or `PICKED_UP` orders.
+
+### 4. What if a rider ignores an offer?
+The offer expires after 30 seconds and the order goes to the next rider. Riders not yet asked go first (nearest first); after that, offers rotate to whoever was asked longest ago.
+
+## Deployment
+
+| Variable | Notes |
+|----------|-------|
+| `DATABASE_URL` | PostgreSQL connection string |
+| `REDIS_URL` | Optional; without it, locations and events stay in memory |
+| `JWT_SECRET` | Long random string; always set it |
+| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` for evaluation |
+| `ENABLE_EVAL_HOOKS` | `true` during evaluation only |
+| `ADMIN_SIGNUP_SECRET` | Required to register an admin in production |
+
+## Known Limitations
+
+- No menu: item prices come from the client.
+- A cancelled order can still be marked paid; no refund is flagged.
+- Dispatch considers the 100 nearest riders before filtering busy ones.
+- Rate limits are kept in memory, per instance.
+- The AI check confirms the order status appears in the reply, not every other detail.
 
 ## AI Support LLM Configuration
 
