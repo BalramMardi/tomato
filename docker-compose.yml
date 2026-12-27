@@ -1,0 +1,74 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato_dev_password
+      POSTGRES_DB: tomato
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      MODE: api
+      PORT: 3000
+      DATABASE_URL: postgres://tomato:tomato_dev_password@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: tomato_docker_jwt_secret_change_in_prod
+      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+      ENABLE_EVAL_HOOKS: "true"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_DEFAULT_MAX: "5000"
+      LLM_PROVIDER: "${LLM_PROVIDER:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o-mini}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    environment:
+      MODE: worker
+      DATABASE_URL: postgres://tomato:tomato_dev_password@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: tomato_docker_jwt_secret_change_in_prod
+      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+      ENABLE_EVAL_HOOKS: "true"
+      DISPATCH_POLL_INTERVAL_MS: "100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
